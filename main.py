@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+from analyzer import analyze_source
 from myLexer import Lexer
 from myParser import ParseError, Parser
 
@@ -42,17 +43,27 @@ def run_parse(source: str, print_ast: bool):
     return 0
 
 
+def run_semantic(source: str, with_ir: bool):
+    result = analyze_source(source, with_ir=with_ir)
+    print(result.output)
+    return 0 if result.ok else 1
+
+
 def main():
-    argp = argparse.ArgumentParser(description="Rust-like lexer + parser")
+    argp = argparse.ArgumentParser(description="Rust-like lexer, parser, semantic analyzer, and IR generator")
     argp.add_argument("file", type=Path, help="source file path")
-    argp.add_argument("--mode", choices=["lex", "parse"], default="parse")
+    argp.add_argument("--mode", choices=["lex", "parse", "semantic", "ir"], default="parse")
     argp.add_argument("--ast", action="store_true", help="print AST in parse mode")
     args = argp.parse_args()
 
     source = args.file.read_text(encoding="utf-8")
     if args.mode == "lex":
         raise SystemExit(run_lex(source))
-    raise SystemExit(run_parse(source, args.ast))
+    if args.mode == "parse":
+        raise SystemExit(run_parse(source, args.ast))
+    if args.mode == "semantic":
+        raise SystemExit(run_semantic(source, with_ir=False))
+    raise SystemExit(run_semantic(source, with_ir=True))
 
 
 if __name__ == "__main__":

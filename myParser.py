@@ -116,6 +116,7 @@ class Parser:
             return {"type": "LoopStmt", "body": body}
 
         if self.match(TokenKind.KW_FOR):
+            is_mut = self.match(TokenKind.KW_MUT)
             var_name = self.expect(TokenKind.IDENTIFIER, "Expected loop variable after 'for'")
             self.expect(TokenKind.KW_IN, "Expected 'in' after loop variable in for statement")
             start = self.parse_expression()
@@ -124,6 +125,7 @@ class Parser:
             body = self.parse_block()
             return {
                 "type": "ForStmt",
+                "mut": is_mut,
                 "var": var_name.lexeme,
                 "start": start,
                 "end": end,
@@ -164,9 +166,6 @@ class Parser:
 
     def parse_var_decl(self):
         is_mut = self.match(TokenKind.KW_MUT)
-        if not is_mut:
-            tk = self.peek()
-            raise ParseError("let declaration must include 'mut'", tk.line, tk.col)
         name = self.expect(TokenKind.IDENTIFIER, "Expected variable name")
         ty = None
         init = None
@@ -174,7 +173,7 @@ class Parser:
             ty = self.parse_type()
         if self.match(TokenKind.ASSIGN):
             init = self.parse_expression()
-        return {"type": "VarDecl", "mut": True, "name": name.lexeme, "ty": ty, "init": init}
+        return {"type": "VarDecl", "mut": is_mut, "name": name.lexeme, "ty": ty, "init": init}
 
     # expression -> comparison -> additive -> multiplicative -> unary -> postfix -> primary
     def parse_expression(self):

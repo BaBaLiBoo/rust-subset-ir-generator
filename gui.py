@@ -4,7 +4,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox, scrolledtext
 
-from analyzer import lex_source, parse_source
+from analyzer import analyze_source, lex_source, parse_source
 from graphical_ast_viewer import GraphicalASTViewer
 from syntax_highlight import LineTextWidget
 
@@ -72,7 +72,7 @@ class AnalyzerGUI:
         self._create_styled_button(demo_buttons, "加载 control_flow_demo",
                                   lambda: self.load_demo("control_flow_demo")).pack(side=tk.LEFT, padx=4)
         self._create_styled_button(demo_buttons, "加载 advanced_expr_demo",
-                                  lambda: self.load_demo("advanced_demo")).pack(side=tk.LEFT, padx=4)
+                                  lambda: self.load_demo("advanced_expr_demo")).pack(side=tk.LEFT, padx=4)
 
         # 操作按钮区域
         action_frame = tk.Frame(main_container, bg=self.COLORS["card_bg"])
@@ -97,6 +97,10 @@ class AnalyzerGUI:
         self.action_buttons['parse_ast'] = self._create_primary_button(action_buttons, "语法分析并显示 AST",
                                                                         self._on_parse_ast_click)
         self.action_buttons['parse_ast'].pack(side=tk.LEFT, padx=2)
+
+        self.action_buttons['semantic_ir'] = self._create_primary_button(action_buttons, "语义分析 + 中间代码",
+                                                                         self._on_semantic_ir_click)
+        self.action_buttons['semantic_ir'].pack(side=tk.LEFT, padx=2)
 
         self.action_buttons['clear'] = self._create_danger_button(action_buttons, "清空",
                                                                    self._on_clear_click)
@@ -342,6 +346,16 @@ class AnalyzerGUI:
 
         self.status_var.set("状态：成功" if result.ok else "状态：失败")
 
+    def run_semantic_ir(self) -> None:
+        self.mode_var.set("模式：语义分析 + 中间代码")
+        src = self.get_source()
+        result = analyze_source(src, with_ir=True)
+        self.current_ast = result.ast
+        self._switch_to_text_mode()
+        self.toggle_button.pack_forget()
+        self.set_output(result.output)
+        self.status_var.set("状态：成功" if result.ok else "状态：失败")
+
     def _switch_to_text_mode(self) -> None:
         """切换到文本输出模式"""
         # 隐藏图形化AST
@@ -379,6 +393,11 @@ class AnalyzerGUI:
         """语法分析并显示AST按钮点击"""
         self._update_button_state('parse_ast')
         self.run_parse_ast()
+
+    def _on_semantic_ir_click(self) -> None:
+        """语义分析和中间代码按钮点击"""
+        self._update_button_state('semantic_ir')
+        self.run_semantic_ir()
 
     def _on_clear_click(self) -> None:
         """清空按钮点击"""
