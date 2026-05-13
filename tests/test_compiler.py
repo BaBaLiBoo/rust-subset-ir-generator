@@ -123,7 +123,7 @@ class ParserTests(unittest.TestCase):
         ast = self.parse_ok("fn set(mut a:i32){ a=1; }")
         first_stmt = ast["functions"][0]["body"]["statements"][0]
         self.assertEqual(first_stmt["type"], "AssignStmt")
-        self.assertEqual(first_stmt["target"], "a")
+        self.assertEqual(first_stmt["target"], {"type": "Identifier", "name": "a"})
 
     def test_loop_statement_while(self):
         ast = self.parse_ok("fn loop_min(mut n:i32){ while n>0 { n=n-1; } }")

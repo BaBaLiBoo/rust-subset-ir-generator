@@ -12,6 +12,10 @@ class Symbol:
     mutable: bool
     initialized: bool
     is_param: bool = False
+    immut_borrows: int = 0
+    mut_borrowed: bool = False
+    owner: str | None = None
+    ref_mutable: bool = False
 
 
 @dataclass

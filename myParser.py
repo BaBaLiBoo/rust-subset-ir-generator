@@ -72,9 +72,28 @@ class Parser:
 
     def parse_type(self):
         if self.match(TokenKind.KW_I32):
-            return "i32"
+            return {"kind": "i32"}
+        if self.match(TokenKind.AMP):
+            mutable = self.match(TokenKind.KW_MUT)
+            return {"kind": "ref", "mutable": mutable, "inner": self.parse_type()}
+        if self.match(TokenKind.LBRACKET):
+            element = self.parse_type()
+            self.expect(TokenKind.SEMI, "Expected ';' in array type")
+            length = self.expect(TokenKind.INTEGER, "Expected array length")
+            self.expect(TokenKind.RBRACKET, "Expected ']' after array type")
+            return {"kind": "array", "element": element, "length": int(length.lexeme)}
+        if self.match(TokenKind.LPAREN):
+            elements = []
+            if not self.check(TokenKind.RPAREN):
+                elements.append(self.parse_type())
+                self.expect(TokenKind.COMMA, "Expected ',' in tuple type")
+                elements.append(self.parse_type())
+                while self.match(TokenKind.COMMA):
+                    elements.append(self.parse_type())
+            self.expect(TokenKind.RPAREN, "Expected ')' after tuple type")
+            return {"kind": "tuple", "elements": elements}
         tk = self.peek()
-        raise ParseError("Expected type (currently only i32)", tk.line, tk.col)
+        raise ParseError("Expected type", tk.line, tk.col)
 
     def parse_block(self):
         self.expect(TokenKind.LBRACE, "Expected '{'")
@@ -140,16 +159,12 @@ class Parser:
             self.expect(TokenKind.SEMI, "Expected ';' after continue")
             return {"type": "ContinueStmt"}
 
-        # assignment: ID = expr ;
-        if self.check(TokenKind.IDENTIFIER) and self.check_next(TokenKind.ASSIGN):
-            name = self.advance().lexeme
-            self.advance()  # =
-            expr = self.parse_expression()
-            self.expect(TokenKind.SEMI, "Expected ';' after assignment")
-            return {"type": "AssignStmt", "target": name, "expr": expr}
-
-        # expression statement
         expr = self.parse_expression()
+        if self.match(TokenKind.ASSIGN):
+            value = self.parse_expression()
+            self.expect(TokenKind.SEMI, "Expected ';' after assignment")
+            return {"type": "AssignStmt", "target": expr, "expr": value}
+
         self.expect(TokenKind.SEMI, "Expected ';' after expression")
         return {"type": "ExprStmt", "expr": expr}
 
@@ -207,7 +222,8 @@ class Parser:
 
     def parse_unary(self):
         if self.match(TokenKind.AMP):
-            return {"type": "Unary", "op": "&", "expr": self.parse_unary()}
+            mutable = self.match(TokenKind.KW_MUT)
+            return {"type": "Unary", "op": "&mut" if mutable else "&", "mutable": mutable, "expr": self.parse_unary()}
         if self.match(TokenKind.STAR):
             return {"type": "Unary", "op": "*", "expr": self.parse_unary()}
         return self.parse_postfix()
@@ -234,6 +250,11 @@ class Parser:
                 expr = {"type": "IndexExpr", "target": expr, "index": index_expr}
                 continue
 
+            if self.match(TokenKind.DOT):
+                field = self.expect(TokenKind.INTEGER, "Expected tuple field index after '.'")
+                expr = {"type": "FieldExpr", "target": expr, "field": int(field.lexeme)}
+                continue
+
             break
         return expr
 
@@ -251,6 +272,9 @@ class Parser:
             self.expect(TokenKind.RBRACKET, "Expected ']' after array literal")
             return {"type": "ArrayLiteral", "elements": items}
         if self.match(TokenKind.LPAREN):
+            if self.check(TokenKind.RPAREN):
+                self.advance()
+                return {"type": "TupleLiteral", "elements": []}
             expr = self.parse_expression()
             if self.match(TokenKind.COMMA):
                 items = [expr]

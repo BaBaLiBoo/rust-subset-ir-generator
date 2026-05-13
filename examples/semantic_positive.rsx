@@ -1,51 +1,50 @@
-fn main() {
-}
-
 fn add(mut a:i32, mut b:i32) -> i32 {
     return a + b;
 }
 
-fn assign_demo() {
-    let mut a:i32 = 1;
-    a = a + 1;
-}
+fn main() {
+    // 类型推断、函数调用与 shadowing
+    let mut x:i32 = 1;
+    let x:i32 = x + 1;
+    let mut y = add(x, 2);
 
-fn infer_demo() {
-    let mut b;
-    b = 1;
-}
-
-fn shadow_demo() {
-    let a:i32 = 1;
-    let a:i32 = 2;
-}
-
-fn call_demo() {
-    let mut x:i32 = add(1, 2);
-}
-
-fn abs(mut a:i32) -> i32 {
-    if a > 0 {
-        return a;
+    // if / else
+    if y > 0 {
+        y = y + 1;
     } else {
-        return 0 - a;
+        y = 0;
     }
-}
 
-fn countdown(mut n:i32) {
-    while n > 0 {
-        n = n - 1;
+    // while + continue / break
+    while y > 0 {
+        y = y - 1;
+        if y == 2 { continue; }
+        if y == 1 { break; }
     }
-}
 
-fn loop_break_demo() {
+    // for
+    for mut i in 0..3 {
+        y = y + i;
+    }
+
+    // loop
     loop {
+        y = y - 1;
         break;
     }
-}
 
-fn sum(mut n:i32) {
-    for mut i in 0..n {
-        n = n - 1;
-    }
+    // 引用与可变引用
+    let a:i32 = 10;
+    let b:&i32 = &a;
+    let c:&i32 = &a;
+    let mut m:i32 = 1;
+    let mut p:&mut i32 = &mut m;
+    *p = 2;
+
+    // 数组与元组
+    let mut arr:[i32;3] = [1,2,3];
+    arr[0] = y;
+    let mut first:i32 = arr[0];
+    let mut tup:(i32,i32) = (first, y);
+    tup.0 = 5;
 }
