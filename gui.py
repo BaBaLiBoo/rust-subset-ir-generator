@@ -13,6 +13,7 @@ EXAMPLES = {
     "minimum_demo": BASE_DIR / "examples" / "minimum_demo.rsx",
     "control_flow_demo": BASE_DIR / "examples" / "control_flow_demo.rsx",
     "advanced_expr_demo": BASE_DIR / "examples" / "advanced_expr_demo.rsx",
+    "advanced_semantic_demo": BASE_DIR / "examples" / "advanced_semantic_demo.rsx",
 }
 
 
@@ -73,6 +74,8 @@ class AnalyzerGUI:
                                   lambda: self.load_demo("control_flow_demo")).pack(side=tk.LEFT, padx=4)
         self._create_styled_button(demo_buttons, "加载 advanced_expr_demo",
                                   lambda: self.load_demo("advanced_expr_demo")).pack(side=tk.LEFT, padx=4)
+        self._create_styled_button(demo_buttons, "加载 advanced_semantic_demo",
+                                  lambda: self.load_demo("advanced_semantic_demo")).pack(side=tk.LEFT, padx=4)
 
         # 操作按钮区域
         action_frame = tk.Frame(main_container, bg=self.COLORS["card_bg"])
