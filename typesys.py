@@ -50,7 +50,11 @@ class TupleType(Type):
     def __init__(self, elements: list[Type]):
         normalized = [normalize_type(t) for t in elements]
         object.__setattr__(self, "elements", normalized)
-        object.__setattr__(self, "name", "(" + ",".join(str(t) for t in normalized) + ")")
+        if len(normalized) == 1:
+            name = f"({normalized[0]},)"
+        else:
+            name = "(" + ",".join(str(t) for t in normalized) + ")"
+        object.__setattr__(self, "name", name)
 
 
 def normalize_type(raw: Any) -> Type:

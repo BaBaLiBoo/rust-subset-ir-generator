@@ -244,7 +244,7 @@ class ParserTests(unittest.TestCase):
         self.parse_fail("fn a(){ loop ; }")  # loop without block
         self.parse_fail("fn a(){ break }")  # break without semicolon
         self.parse_fail("fn a(){ continue }")  # continue without semicolon
-        self.parse_fail("fn a(){ (1,); }")  # single-element tuple unsupported
+        self.parse_ok("fn a(){ (1,); }")  # single-element tuple is now supported
         self.parse_fail("fn a(){ *; }")  # invalid unary usage
 
 
