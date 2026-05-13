@@ -44,6 +44,9 @@ class LoopContext:
     continue_target: int | None
     break_jumps: list[int] = field(default_factory=list)
     continue_jumps: list[int] = field(default_factory=list)
+    is_expr_loop: bool = False
+    result_temp: str | None = None
+    break_value_types: list[Type] = field(default_factory=list)
 
 
 class SemanticAnalyzer:
@@ -65,8 +68,12 @@ class SemanticAnalyzer:
         self.visit(ast)
         return {"ok": not self.errors, "errors": self.errors, "warnings": self.warnings, "quads": self.ir.quads}
 
-    def error(self, message: str) -> None:
-        self.errors.append(message)
+    def error(self, message: str, node: dict | None = None) -> None:
+        loc = node.get("loc") if isinstance(node, dict) else None
+        if loc and "line" in loc and "col" in loc:
+            self.errors.append(f"Semantic Error at line {loc['line']}, col {loc['col']}: {message}")
+        else:
+            self.errors.append(message)
 
     def warn(self, message: str) -> None:
         self.warnings.append(message)
@@ -108,8 +115,8 @@ class SemanticAnalyzer:
             self.symbols.define_var(param.name, param.ty, param.mutable, True, is_param=True)
         definitely_returns = self.visit_block(node["body"], create_scope=False)
         if not is_unit(func.return_type) and not definitely_returns:
-            self.error(f"Function '{func.name}' with return type '{func.return_type}' may exit without return.")
-        self.check_unresolved_symbols(self.symbols.pop_scope())
+            self.error(f"Function '{func.name}' with return type '{func.return_type}' may exit without return.", node)
+        self.close_scope()
         self.ir.emit("endfunc", func.name)
         self.current_function = None
         return definitely_returns
@@ -125,9 +132,42 @@ class SemanticAnalyzer:
             if definitely_returns:
                 self.warn("Unreachable code after return.")
             definitely_returns = bool(self.visit(stmt)) or definitely_returns
+        tail = node.get("tail")
+        if tail is not None:
+            if definitely_returns:
+                self.warn("Unreachable code after return.")
+            else:
+                res = self.visit_expr(tail, True)
+                if not create_scope and self.current_function is not None:
+                    expected = self.current_function.return_type
+                    if is_unit(expected):
+                        if not is_unit(res.ty):
+                            self.error(f"Function '{self.current_function.name}' has no return type but tail expression has type {res.ty}.", tail)
+                    elif not same_type(expected, res.ty):
+                        self.error(f"Function tail expression type mismatch in function '{self.current_function.name}': expected {expected}, got {res.ty}.", tail)
+                    self.ir.emit("ret", res.place)
+                    definitely_returns = True
+                elif create_scope:
+                    self.warn("Tail expression in statement block is evaluated and ignored.")
         if create_scope:
-            self.check_unresolved_symbols(self.symbols.pop_scope())
+            self.close_scope()
         return definitely_returns
+
+    def close_scope(self) -> None:
+        scope = self.symbols.pop_scope()
+        self.release_borrows(scope)
+        self.check_unresolved_symbols(scope)
+
+    def release_borrows(self, scope) -> None:
+        for bindings in scope.symbols.values():
+            for sym in bindings:
+                if sym.owner:
+                    owner = self.symbols.lookup_var(sym.owner)
+                    if owner is not None:
+                        if sym.ref_mutable:
+                            owner.mut_borrowed = False
+                        elif owner.immut_borrows > 0:
+                            owner.immut_borrows -= 1
 
     def check_unresolved_symbols(self, scope) -> None:
         for bindings in scope.symbols.values():
@@ -277,14 +317,28 @@ class SemanticAnalyzer:
         loop_end = self.ir.next_quad()
         self.ir.backpatch(exit_jump, loop_end)
         self.ir.backpatch_list(ctx.break_jumps, loop_end)
-        self.check_unresolved_symbols(self.symbols.pop_scope())
+        self.close_scope()
         return False
 
     def visit_BreakStmt(self, node: dict) -> bool:
         if not self.loop_stack:
-            self.error("break can only be used inside a loop.")
+            self.error("break expr must be inside loop." if node.get("expr") is not None else "break can only be used inside a loop.", node)
             return False
-        self.loop_stack[-1].break_jumps.append(self.ir.emit("j", "_", "_", "_"))
+        ctx = self.loop_stack[-1]
+        expr = node.get("expr")
+        if expr is None:
+            if ctx.is_expr_loop:
+                self.error("loop expression requires break value.", node)
+            ctx.break_jumps.append(self.ir.emit("j", "_", "_", "_"))
+            return False
+        res = self.visit_expr(expr, True)
+        if ctx.is_expr_loop:
+            ctx.break_value_types.append(res.ty)
+            if ctx.result_temp is not None:
+                self.ir.emit("=", res.place, "_", ctx.result_temp)
+        else:
+            self.warn("break value in statement loop is ignored.")
+        ctx.break_jumps.append(self.ir.emit("j", "_", "_", "_"))
         return False
 
     def visit_ContinueStmt(self, node: dict) -> bool:
@@ -304,12 +358,12 @@ class SemanticAnalyzer:
         if kind == "Identifier":
             sym = self.symbols.lookup_var(node["name"])
             if sym is None:
-                self.error(f"Variable '{node['name']}' is used before declaration.")
+                self.error(f"Variable '{node['name']}' is used before declaration.", node)
                 return ExprResult(UNKNOWN, node["name"])
             if not sym.initialized:
-                self.error(f"Variable '{node['name']}' is used before initialization.")
+                self.error(f"Variable '{node['name']}' is used before initialization.", node)
             if is_unknown(sym.ty):
-                self.error(f"Variable '{node['name']}' is used before its type can be inferred.")
+                self.error(f"Variable '{node['name']}' is used before its type can be inferred.", node)
                 return ExprResult(UNKNOWN, node["name"])
             return ExprResult(sym.ty, sym.name)
         if kind == "Grouped":
@@ -342,8 +396,76 @@ class SemanticAnalyzer:
             return self.visit_index_expr(node)
         if kind == "FieldExpr":
             return self.visit_field_expr(node)
-        self.error(f"Unsupported expression node '{kind}'.")
+        if kind == "BlockExpr":
+            return self.visit_block_expr(node)
+        if kind == "IfExpr":
+            return self.visit_if_expr(node)
+        if kind == "LoopExpr":
+            return self.visit_loop_expr(node)
+        self.error(f"Unsupported expression node '{kind}'.", node)
         return ExprResult(UNKNOWN, "_")
+
+    def visit_block_expr(self, node: dict) -> ExprResult:
+        self.symbols.push_scope()
+        definitely_returns = False
+        for stmt in node.get("statements", []):
+            if definitely_returns:
+                self.warn("Unreachable code after return.")
+            definitely_returns = bool(self.visit(stmt)) or definitely_returns
+        tail = node.get("tail")
+        if definitely_returns:
+            result = ExprResult(UNIT, "_")
+        elif tail is not None:
+            result = self.visit_expr(tail, True)
+        else:
+            result = ExprResult(UNIT, "_")
+        self.close_scope()
+        return result
+
+    def visit_if_expr(self, node: dict) -> ExprResult:
+        cond = self.visit_expr(node["cond"], True)
+        if not is_bool(cond.ty):
+            self.error(f"if expression condition must be bool, got {cond.ty}.", node.get("cond"))
+        else_branch = node.get("else")
+        if else_branch is None:
+            self.error("if expression requires else branch.", node)
+            return ExprResult(UNKNOWN, "_")
+        result_tmp = self.ir.new_temp("ifexpr")
+        jz = self.ir.emit("jz", cond.place, "_", "_")
+        then_res = self.visit_expr(node["then"], True)
+        self.ir.emit("=", then_res.place, "_", result_tmp)
+        j_end = self.ir.emit("j", "_", "_", "_")
+        else_start = self.ir.next_quad()
+        self.ir.backpatch(jz, else_start)
+        else_res = self.visit_expr(else_branch, True)
+        self.ir.emit("=", else_res.place, "_", result_tmp)
+        end = self.ir.next_quad()
+        self.ir.backpatch(j_end, end)
+        if not same_type(then_res.ty, else_res.ty):
+            self.error(f"if expression branch type mismatch: then {then_res.ty}, else {else_res.ty}.", node)
+            return ExprResult(UNKNOWN, result_tmp)
+        return ExprResult(then_res.ty, result_tmp)
+
+    def visit_loop_expr(self, node: dict) -> ExprResult:
+        result_tmp = self.ir.new_temp("loopexpr")
+        loop_start = self.ir.next_quad()
+        ctx = LoopContext(continue_target=loop_start, is_expr_loop=True, result_temp=result_tmp)
+        self.loop_stack.append(ctx)
+        self.visit_block(node["body"], True)
+        self.loop_stack.pop()
+        self.ir.backpatch_list(ctx.continue_jumps, loop_start)
+        self.ir.emit("j", "_", "_", loop_start)
+        loop_end = self.ir.next_quad()
+        self.ir.backpatch_list(ctx.break_jumps, loop_end)
+        if not ctx.break_value_types:
+            self.error("loop expression must break with a value.", node)
+            return ExprResult(UNKNOWN, result_tmp)
+        first = ctx.break_value_types[0]
+        for ty in ctx.break_value_types[1:]:
+            if not same_type(first, ty):
+                self.error(f"loop break value type mismatch: expected {first}, got {ty}.", node)
+                return ExprResult(UNKNOWN, result_tmp)
+        return ExprResult(first, result_tmp)
 
     def visit_unary(self, node: dict) -> ExprResult:
         op = node.get("op")
