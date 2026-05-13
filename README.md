@@ -1,8 +1,5 @@
 # rust-subset-ir-generator
-
-面向“同济大学编译原理大作业 2：类 Rust 中间代码生成器”的教学型编译前端项目。项目在保留递归下降 Parser、JSON-like AST、SemanticAnalyzer、SymbolTable/FunctionTable/ScopeStack 与 IRGenerator 架构的基础上，完成类 Rust 子集的词法分析、语法分析、静态语义分析、AST 可视化和四元式中间代码生成。
-
-> `reference/` 目录仅作为题目参考资料和对照材料，不被运行时代码 import，也不参与测试。
+类 Rust 中间代码生成器项目
 
 ## 总体架构
 
@@ -160,11 +157,3 @@ python -m unittest discover tests
 - `examples/advanced_semantic_demo.rsx`：推荐用于课程报告截图的综合正例，可展示语义分析成功和四元式输出。
 - `examples/final_full_demo.rsx`：最终完整正例，覆盖函数调用、参数、return、尾表达式、shadowing、类型推断、块/if/loop 表达式、break expr、循环、引用/可变引用、数组和元组。
 - `examples/final_negative_demo.rsx`：最终典型反例清单，以注释分块列出单元素元组、表达式、借用、数组、元组等错误。
-
-## 总体检查报告
-
-1. 已支持语法：函数、参数、返回类型、函数体尾表达式、let/let mut、赋值、表达式、函数调用、块表达式、if/else/else-if 语句与表达式、while、for、loop 语句与表达式、break/break expr/continue、引用、数组、单元素/多元素元组和复杂左值。
-2. 已支持语义检查：声明/初始化、不可变赋值、类型推断、shadowing、函数调用、return 路径与尾表达式返回、条件类型、if 表达式分支类型、loop 表达式 break 值、循环控制、借用/解引用、数组和元组规则、主要语义错误行列定位。
-3. 原缺失要求：引用/借用/解引用语义、数组/元组结构化类型、复杂左值、聚合类型 IR、系统化高级测试和报告素材。
-4. 本轮补充：类型系统、Parser、SemanticAnalyzer、IR、GUI Demo、examples、README、`docs/IMPLEMENTATION_STATUS.md`、`docs/REPORT_MATERIAL.md` 和高级测试。
-5. 合理简化：完整 Rust 生命周期、move/ownership 全量规则和 IR 优化暂列为扩展方向；借用检查采用课程项目级词法作用域释放模型。
