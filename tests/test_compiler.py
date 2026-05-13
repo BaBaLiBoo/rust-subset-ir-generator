@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from analyzer import analyze_source
 from myLexer import Lexer
 from myParser import ParseError, Parser
 from tokenType import TokenKind
@@ -249,3 +250,113 @@ class ParserTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SemanticTests(unittest.TestCase):
+    def semantic_ok(self, src: str):
+        result = analyze_source(src, with_ir=True)
+        self.assertTrue(result.ok, result.output)
+        return result
+
+    def semantic_fail(self, src: str):
+        result = analyze_source(src, with_ir=True)
+        self.assertFalse(result.ok, result.output)
+        self.assertIn("Semantic Error", result.output)
+        return result
+
+    def op_names(self, result):
+        return [quad.op for quad in result.quads]
+
+    def test_positive_empty_function(self):
+        self.semantic_ok("fn main() { }")
+
+    def test_positive_returning_function(self):
+        result = self.semantic_ok("fn add(mut a:i32, mut b:i32) -> i32 { return a + b; }")
+        self.assertIn("ret", self.op_names(result))
+
+    def test_positive_let_init_and_assignment(self):
+        result = self.semantic_ok("fn main() { let mut a:i32 = 1; a = a + 1; }")
+        self.assertIn("+", self.op_names(result))
+
+    def test_positive_type_inference(self):
+        self.semantic_ok("fn main() { let mut b; b = 1; }")
+
+    def test_positive_shadowing(self):
+        self.semantic_ok("fn main() { let a:i32 = 1; let a:i32 = 2; }")
+
+    def test_positive_function_call_ir(self):
+        result = self.semantic_ok(
+            "fn add(mut a:i32, mut b:i32) -> i32 { return a + b; }"
+            "fn main() { let mut x:i32 = add(1, 2); }"
+        )
+        ops = self.op_names(result)
+        self.assertIn("param", ops)
+        self.assertIn("call", ops)
+
+    def test_positive_if_else_ir(self):
+        result = self.semantic_ok(
+            "fn abs(mut a:i32) -> i32 { if a > 0 { return a; } else { return 0 - a; } }"
+        )
+        ops = self.op_names(result)
+        self.assertIn("jz", ops)
+        self.assertIn("j", ops)
+        self.assertIn("ret", ops)
+
+    def test_positive_while_loop_ir(self):
+        result = self.semantic_ok("fn countdown(mut n:i32) { while n > 0 { n = n - 1; } }")
+        ops = self.op_names(result)
+        self.assertIn("jz", ops)
+        self.assertIn("j", ops)
+
+    def test_positive_loop_break_ir(self):
+        result = self.semantic_ok("fn test() { loop { break; } }")
+        self.assertIn("j", self.op_names(result))
+
+    def test_positive_for_loop_ir(self):
+        result = self.semantic_ok("fn sum(mut n:i32) { for mut i in 0..n { n = n - 1; } }")
+        ops = self.op_names(result)
+        self.assertIn("<", ops)
+        self.assertIn("jz", ops)
+
+    def test_parser_accepts_immutable_let_forms(self):
+        result = self.semantic_ok("fn main(){ let a:i32; let b:i32 = 1; let c = 1; let mut d; d = 1; }")
+        self.assertTrue(result.ok)
+
+    def test_parser_for_mut_flag(self):
+        ast = Parser().parse(Lexer().tokenize("fn s(){ for mut i in 0..10 { } }")[0])
+        stmt = ast["functions"][0]["body"]["statements"][0]
+        self.assertEqual(stmt["type"], "ForStmt")
+        self.assertTrue(stmt["mut"])
+
+    def test_negative_undeclared_variable(self):
+        self.semantic_fail("fn main() { a = 1; }")
+
+    def test_negative_uninitialized_variable(self):
+        self.semantic_fail("fn main() { let mut a:i32; let mut b:i32 = a; }")
+
+    def test_negative_immutable_reassignment(self):
+        self.semantic_fail("fn main() { let a:i32 = 1; a = 2; }")
+
+    def test_negative_type_mismatch(self):
+        self.semantic_fail("fn main() { let mut a:i32 = 1 == 1; }")
+
+    def test_negative_return_type_error(self):
+        self.semantic_fail("fn f() -> i32 { return; }")
+
+    def test_negative_unit_function_return_expr(self):
+        self.semantic_fail("fn f() { return 1; }")
+
+    def test_negative_undefined_function(self):
+        self.semantic_fail("fn main() { foo(); }")
+
+    def test_negative_arg_count(self):
+        self.semantic_fail("fn add(mut a:i32, mut b:i32) -> i32 { return a + b; } fn main() { add(1); }")
+
+    def test_negative_arg_type(self):
+        self.semantic_fail("fn f(mut a:i32) { } fn main() { f(1 == 1); }")
+
+    def test_negative_break_outside_loop(self):
+        self.semantic_fail("fn main() { break; }")
+
+    def test_negative_continue_outside_loop(self):
+        self.semantic_fail("fn main() { continue; }")
