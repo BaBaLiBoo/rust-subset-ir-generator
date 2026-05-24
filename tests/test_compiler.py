@@ -294,13 +294,25 @@ class SemanticTests(unittest.TestCase):
         self.assertIn("call", ops)
 
     def test_positive_if_else_ir(self):
+        # Use an if-else where the then-branch falls through, so the
+        # "skip-else" jump is actually reachable and must be emitted.
         result = self.semantic_ok(
-            "fn abs(mut a:i32) -> i32 { if a > 0 { return a; } else { return 0 - a; } }"
+            "fn clamp(mut a:i32) { if a > 0 { a = a - 1; } else { a = a + 1; } }"
         )
         ops = self.op_names(result)
         self.assertIn("jz", ops)
         self.assertIn("j", ops)
-        self.assertIn("ret", ops)
+
+    def test_positive_if_else_full_return_no_dead_jump(self):
+        # When both branches definitely return, the optimizer must not emit
+        # an unreachable jump after the then-branch.
+        result = self.semantic_ok(
+            "fn abs(mut a:i32) -> i32 { if a > 0 { return a; } else { return 0 - a; } }"
+        )
+        ops = self.op_names(result)
+        self.assertEqual(ops.count("ret"), 2)
+        self.assertEqual(ops.count("j"), 0)
+        self.assertIn("jz", ops)
 
     def test_positive_while_loop_ir(self):
         result = self.semantic_ok("fn countdown(mut n:i32) { while n > 0 { n = n - 1; } }")

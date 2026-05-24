@@ -151,7 +151,7 @@ python -m unittest discover tests
 
 - `examples/minimum_demo.rsx`：最小完整示例，适合展示基础流程。
 - `examples/control_flow_demo.rsx`：控制流示例。
-- `examples/advanced_expr_demo.rsx`：表达式语法展示。
+- `examples/advanced_expr_demo.rsx`：表达式语法与语义综合正例，覆盖引用 / 解引用、数组字面量与索引、函数调用、分组、元组与嵌套元组，可通过 `--mode semantic` 与 `--mode ir`。
 - `examples/semantic_positive.rsx`：综合语义正例，包含函数、return、shadowing、类型推断、控制流、引用、数组和元组。
 - `examples/semantic_negative.rsx`：反例素材集合，以注释分块展示典型语义错误。
 - `examples/advanced_semantic_demo.rsx`：推荐用于课程报告截图的综合正例，可展示语义分析成功和四元式输出。
