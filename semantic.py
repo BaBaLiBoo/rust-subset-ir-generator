@@ -37,6 +37,13 @@ class LValueResult:
     mutable: bool
     symbol: Symbol | None = None
     root_name: str | None = None
+    # Write-back kind: 'var' (plain identifier), 'deref' (*p),
+    # 'index' (a[i]) or 'field' (t.k). Used by emit_store so that the
+    # left-hand side is evaluated only once.
+    store_kind: str = "var"
+    store_base: str = "_"   # container place for index/field, ptr place for deref
+    store_index: str = "_"  # index place for 'index' kind
+    store_field: int = 0    # tuple field for 'field' kind
 
 
 @dataclass
@@ -128,14 +135,21 @@ class SemanticAnalyzer:
         if create_scope:
             self.symbols.push_scope()
         definitely_returns = False
+        warned_unreachable = False
         for stmt in node.get("statements", []):
             if definitely_returns:
-                self.warn("Unreachable code after return.")
+                if not warned_unreachable:
+                    self.warn("Unreachable code after terminator (return/break/continue).")
+                    warned_unreachable = True
+                # Skip code-gen for unreachable statements to avoid
+                # leaking dead quadruples after a definite terminator.
+                continue
             definitely_returns = bool(self.visit(stmt)) or definitely_returns
         tail = node.get("tail")
         if tail is not None:
             if definitely_returns:
-                self.warn("Unreachable code after return.")
+                if not warned_unreachable:
+                    self.warn("Unreachable code after terminator (return/break/continue).")
             else:
                 res = self.visit_expr(tail, True)
                 if not create_scope and self.current_function is not None:
@@ -196,7 +210,7 @@ class SemanticAnalyzer:
             root = self.root_lvalue_name(init.get("expr"))
             sym.owner = root
             sym.ref_mutable = sym_ty.mutable
-        if init_res is not None:
+        if init_res is not None and init_res.place != "_":
             self.ir.emit("=", init_res.place, "_", decl["name"])
         return False
 
@@ -208,7 +222,10 @@ class SemanticAnalyzer:
         lvalue = self.analyze_lvalue(target, for_write=True)
         if lvalue is None:
             return False
-        if not lvalue.mutable:
+        # For deref-writes the mutability check is already reported by
+        # analyze_lvalue ("Cannot assign through immutable reference"); do
+        # not duplicate it here as a misleading "immutable lvalue" error.
+        if not lvalue.mutable and lvalue.store_kind != "deref":
             name = lvalue.root_name or lvalue.place
             self.error(f"Cannot assign to immutable lvalue '{name}'.")
         if is_unknown(lvalue.ty) and lvalue.symbol is not None:
@@ -247,7 +264,9 @@ class SemanticAnalyzer:
             self.error(f"if condition must be bool, got {cond.ty}.")
         jz = self.ir.emit("jz", cond.place, "_", "_")
         then_returns = self.visit_block(node["then"], True)
-        j_end = self.ir.emit("j", "_", "_", "_")
+        # Only emit the "skip-else" jump when the then-branch can actually
+        # fall through; otherwise the jump would always be unreachable.
+        j_end = self.ir.emit("j", "_", "_", "_") if not then_returns else None
         else_start = self.ir.next_quad()
         self.ir.backpatch(jz, else_start)
         else_returns = False
@@ -257,8 +276,8 @@ class SemanticAnalyzer:
                 else_returns = self.visit_IfStmt(else_branch)
             else:
                 else_returns = self.visit_block(else_branch, True)
-        end = self.ir.next_quad()
-        self.ir.backpatch(j_end, end)
+        if j_end is not None:
+            self.ir.backpatch(j_end, self.ir.next_quad())
         return then_returns and else_branch is not None and else_returns
 
     def visit_WhileStmt(self, node: dict) -> bool:
@@ -330,7 +349,7 @@ class SemanticAnalyzer:
             if ctx.is_expr_loop:
                 self.error("loop expression requires break value.", node)
             ctx.break_jumps.append(self.ir.emit("j", "_", "_", "_"))
-            return False
+            return True
         res = self.visit_expr(expr, True)
         if ctx.is_expr_loop:
             ctx.break_value_types.append(res.ty)
@@ -339,7 +358,7 @@ class SemanticAnalyzer:
         else:
             self.warn("break value in statement loop is ignored.")
         ctx.break_jumps.append(self.ir.emit("j", "_", "_", "_"))
-        return False
+        return True
 
     def visit_ContinueStmt(self, node: dict) -> bool:
         if not self.loop_stack:
@@ -349,7 +368,7 @@ class SemanticAnalyzer:
         jump = self.ir.emit("j", "_", "_", ctx.continue_target if ctx.continue_target is not None else "_")
         if ctx.continue_target is None:
             ctx.continue_jumps.append(jump)
-        return False
+        return True
 
     def visit_expr(self, node: dict, require_value: bool = True) -> ExprResult:
         kind = node.get("type")
@@ -408,9 +427,13 @@ class SemanticAnalyzer:
     def visit_block_expr(self, node: dict) -> ExprResult:
         self.symbols.push_scope()
         definitely_returns = False
+        warned_unreachable = False
         for stmt in node.get("statements", []):
             if definitely_returns:
-                self.warn("Unreachable code after return.")
+                if not warned_unreachable:
+                    self.warn("Unreachable code after terminator (return/break/continue).")
+                    warned_unreachable = True
+                continue
             definitely_returns = bool(self.visit(stmt)) or definitely_returns
         tail = node.get("tail")
         if definitely_returns:
@@ -578,13 +601,23 @@ class SemanticAnalyzer:
         return ExprResult(func.return_type, ret_place)
 
     def analyze_lvalue(self, node: dict, for_write: bool) -> LValueResult | None:
+        """Validate an assignable lvalue and emit at most one IR side-effect
+        per sub-expression. Returns the location info needed by emit_store so
+        that the left-hand side is evaluated only once."""
         kind = node.get("type")
         if kind == "Identifier":
             sym = self.symbols.lookup_var(node["name"])
             if sym is None:
                 self.error(f"Variable '{node['name']}' is assigned before declaration.")
                 return None
-            return LValueResult(sym.ty or UNKNOWN, sym.name, bool(sym.mutable), sym, sym.name)
+            return LValueResult(
+                ty=sym.ty or UNKNOWN,
+                place=sym.name,
+                mutable=bool(sym.mutable),
+                symbol=sym,
+                root_name=sym.name,
+                store_kind="var",
+            )
         if kind == "Unary" and node.get("op") == "*":
             base = self.visit_expr(node["expr"], True)
             ref_ty = normalize_type(base.ty)
@@ -594,9 +627,19 @@ class SemanticAnalyzer:
             mutable = ref_ty.mutable
             if for_write and not mutable:
                 self.error("Cannot assign through immutable reference.")
-            return LValueResult(ref_ty.inner, base.place, mutable, None, base.place)
+            # Look up the immediate symbol behind *p so root_name is the
+            # reference variable rather than a leaked temporary place.
+            root_name = self.root_lvalue_name(node["expr"]) or base.place
+            return LValueResult(
+                ty=ref_ty.inner,
+                place=f"*{base.place}",
+                mutable=mutable,
+                symbol=None,
+                root_name=root_name,
+                store_kind="deref",
+                store_base=base.place,
+            )
         if kind == "IndexExpr":
-            target_lv = self.analyze_lvalue(node["target"], for_write=False)
             target_res = self.visit_expr(node["target"], True)
             index = self.visit_expr(node["index"], True)
             arr_ty = normalize_type(target_res.ty)
@@ -606,10 +649,19 @@ class SemanticAnalyzer:
                 self.error(f"Cannot index non-array type {target_res.ty}.")
                 return None
             self.check_constant_index(node["index"], arr_ty)
+            root_sym, root_mutable = self.lvalue_root_info(node["target"])
             place = f"{target_res.place}[{index.place}]"
-            return LValueResult(arr_ty.element, place, target_lv.mutable if target_lv else False, target_lv.symbol if target_lv else None, target_lv.root_name if target_lv else None)
+            return LValueResult(
+                ty=arr_ty.element,
+                place=place,
+                mutable=root_mutable,
+                symbol=root_sym,
+                root_name=root_sym.name if root_sym is not None else None,
+                store_kind="index",
+                store_base=target_res.place,
+                store_index=index.place,
+            )
         if kind == "FieldExpr":
-            target_lv = self.analyze_lvalue(node["target"], for_write=False)
             target_res = self.visit_expr(node["target"], True)
             tup_ty = normalize_type(target_res.ty)
             field = int(node.get("field", 0))
@@ -619,23 +671,57 @@ class SemanticAnalyzer:
             if field < 0 or field >= len(tup_ty.elements):
                 self.error(f"Tuple index {field} out of bounds for type {tup_ty}.")
                 return None
+            root_sym, root_mutable = self.lvalue_root_info(node["target"])
             place = f"{target_res.place}.{field}"
-            return LValueResult(tup_ty.elements[field], place, target_lv.mutable if target_lv else False, target_lv.symbol if target_lv else None, target_lv.root_name if target_lv else None)
+            return LValueResult(
+                ty=tup_ty.elements[field],
+                place=place,
+                mutable=root_mutable,
+                symbol=root_sym,
+                root_name=root_sym.name if root_sym is not None else None,
+                store_kind="field",
+                store_base=target_res.place,
+                store_field=field,
+            )
         self.error(f"Expression of type '{kind}' is not assignable lvalue.")
         return None
 
+    def lvalue_root_info(self, node: dict | None) -> tuple[Symbol | None, bool]:
+        """Walk an lvalue AST chain (without emitting IR) to find the owning
+        symbol and overall mutability. For `*p` chains the mutability comes
+        from the reference's `mut` qualifier rather than the binding itself."""
+        if node is None:
+            return None, False
+        kind = node.get("type")
+        if kind == "Identifier":
+            sym = self.symbols.lookup_var(node["name"])
+            if sym is None:
+                return None, False
+            return sym, bool(sym.mutable)
+        if kind == "Unary" and node.get("op") == "*":
+            inner = node.get("expr") or {}
+            sym = None
+            if inner.get("type") == "Identifier":
+                sym = self.symbols.lookup_var(inner["name"])
+            ref_ty = normalize_type(sym.ty) if sym and sym.ty is not None else None
+            mutable = bool(isinstance(ref_ty, ReferenceType) and ref_ty.mutable)
+            return sym, mutable
+        if kind in {"IndexExpr", "FieldExpr"}:
+            return self.lvalue_root_info(node.get("target"))
+        return None, False
+
     def emit_store(self, target: dict, lvalue: LValueResult, expr: ExprResult) -> None:
-        kind = target.get("type")
-        if kind == "Unary" and target.get("op") == "*":
-            ptr = self.visit_expr(target["expr"], True)
-            self.ir.emit("=*", expr.place, "_", ptr.place)
-        elif kind == "IndexExpr":
-            base = self.visit_expr(target["target"], True)
-            idx = self.visit_expr(target["index"], True)
-            self.ir.emit("[]=", expr.place, idx.place, base.place)
-        elif kind == "FieldExpr":
-            base = self.visit_expr(target["target"], True)
-            self.ir.emit(".=", expr.place, target.get("field", 0), base.place)
+        """Emit the write quadruple for an already-analyzed lvalue.
+        The lhs has been evaluated exactly once during analyze_lvalue, so
+        here we only need to look at lvalue.store_kind and reuse the
+        stored places — never call visit_expr again on the target."""
+        kind = lvalue.store_kind
+        if kind == "deref":
+            self.ir.emit("=*", expr.place, "_", lvalue.store_base)
+        elif kind == "index":
+            self.ir.emit("[]=", expr.place, lvalue.store_index, lvalue.store_base)
+        elif kind == "field":
+            self.ir.emit(".=", expr.place, lvalue.store_field, lvalue.store_base)
         else:
             self.ir.emit("=", expr.place, "_", lvalue.place)
 
